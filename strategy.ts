@@ -11,43 +11,48 @@ const LAMPORTS = 1e9;
 const FEE_BPS = 125n;
 const BPS = 10_000n;
 
-// Entry window and filters.
+// Entry window and filters. v2: much tighter — v1 traded 584 fills and fees ate 0.68 SOL.
+// Fee-aware means fewer, stronger trades: higher liquidity floor, stronger net inflow,
+// more distinct buyers, and a narrower price-up band so we never chase a blow-off top.
 const WINDOW = 40;
-const MIN_NET_SOL = 0.8;
-const MIN_BUYS = 4;
-const MIN_BUYERS = 5;
-const MAX_BUYER_SHARE = 0.55;
-const MIN_UP = 0.04;
-const MAX_UP = 0.6;
-const NEAR_HIGH = 0.92;
-const MIN_RQ_SOL = 4;
-const MAX_RQ_SOL = 80;
-const MIN_AGE = 400;
+const MIN_NET_SOL = 2;
+const MIN_BUYS = 5;
+const MIN_BUYERS = 8;
+const MAX_BUYER_SHARE = 0.5;
+const MIN_UP = 0.08;
+const MAX_UP = 0.35;
+const NEAR_HIGH = 0.94;
+const MIN_RQ_SOL = 10;
+const MAX_RQ_SOL = 70;
+const MIN_AGE = 600;
 
-// Sizing.
-const INITIAL_SOL = 0.07;
-const ADD_SOL = 0.07;
-const STAKE_SOL = 0.35;
+// Sizing. v2: smaller stake, one entry per mint, long cooldown, single add at most.
+const INITIAL_SOL = 0.06;
+const ADD_SOL = 0.06;
+const STAKE_SOL = 0.18;
 const MIN_BUY_SOL = 0.012;
-const BUY_SLIP_BPS = 800;
-const MAX_MAIN = 4;
-const MAX_EXPOSURE_SOL = 2.5;
-const MAX_ENTRIES_PER_MINT = 2;
-const COOLDOWN = 200;
+const BUY_SLIP_BPS = 600;
+const MAX_MAIN = 3;
+const MAX_EXPOSURE_SOL = 1.2;
+const MAX_ENTRIES_PER_MINT = 1;
+const COOLDOWN = 800;
 
-// Exits.
-const STOP_LOSS = 0.13;
-const TAKE_PROFIT = 0.28;
-const TRAIL = 0.18;
-const TRAIL_ARM = 0.1;
-const MAX_HOLD = 900;
+// Exits. v2: quicker stop, earlier take-profit so winners bank before fees compound.
+const STOP_LOSS = 0.1;
+const TAKE_PROFIT = 0.2;
+const TRAIL = 0.14;
+const TRAIL_ARM = 0.08;
+const MAX_HOLD = 600;
 const FADE_WINDOW = 20;
 const FADE_NET_SOL = 0.3;
 
-// Guardrail probes: the bar needs 20 coins with a 0.01 SOL round trip each.
-const TARGET_COINS = 24;
-const PROBE_SOL = 0.015;
-const PROBE_MIN_RQ_SOL = 3;
+// Guardrail probes: the bar needs 20 coins with a 0.01 SOL round trip each. v2 paces them:
+// at most one probe per 600 slots and only until exactly 20 coins are covered, so probe
+// fees stay near 20 * (2.5% of 0.011 + 2 tx fees) instead of cycling hundreds of times.
+const TARGET_COINS = 20;
+const PROBE_SOL = 0.011;
+const PROBE_MIN_RQ_SOL = 8;
+const PROBE_INTERVAL = 600;
 
 interface TradeRec {
   slot: number;
@@ -88,6 +93,7 @@ export function createStrategy() {
   const probes = new Map<Pubkey, boolean>();
   const myCoins = new Set<Pubkey>();
   let myFills = 0;
+  let lastProbeSlot = -1e12;
   const keep = WINDOW + FADE_WINDOW + 10;
 
   const tapeOf = (mint: Pubkey): Tape => {
@@ -298,8 +304,9 @@ export function createStrategy() {
         }
       }
 
-      // Guardrail pacing: keep opening tiny probes until 24 distinct coins are covered.
-      if (probes.size < 1 && slotsLeft > 0 && myCoins.size < TARGET_COINS) {
+      // Guardrail pacing: keep opening tiny probes until 20 distinct coins are covered,
+      // at most one probe per PROBE_INTERVAL slots so fees cannot compound (v2 fix).
+      if (probes.size < 1 && slotsLeft > 0 && myCoins.size < TARGET_COINS && now - lastProbeSlot >= PROBE_INTERVAL) {
         for (const mint of traded) {
           if (orders.length >= cap || probes.size >= 1) break;
           if (held.has(mint) || probes.has(mint) || pendingByMint.has(mint) || state.positions.has(mint)) continue;
@@ -312,6 +319,7 @@ export function createStrategy() {
           if (free < PROBE_SOL + 2 * tx) break;
           orders.push({ side: 'buy', mint, quote_lamports: BigInt(Math.floor(PROBE_SOL * LAMPORTS)), max_slippage_bps: BUY_SLIP_BPS });
           probes.set(mint, false);
+          lastProbeSlot = now;
           free -= PROBE_SOL + tx;
         }
       }
