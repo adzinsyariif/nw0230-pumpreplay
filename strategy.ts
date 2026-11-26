@@ -16,9 +16,9 @@ const BPS = 10_000n;
 // momentum bot holding 1500 slots lost 9.5 SOL), so v3 keeps only the strongest inflow
 // setups, demands acceleration, and exits fast. Fee-aware = fewer, stronger, shorter trades.
 const WINDOW = 40;
-const MIN_NET_SOL = 3;
+const MIN_NET_SOL = 2.5;
 const MIN_BUYS = 5;
-const MIN_BUYERS = 10;
+const MIN_BUYERS = 9;
 const MAX_BUYER_SHARE = 0.45;
 const MIN_UP = 0.1;
 const MAX_UP = 0.3;
@@ -30,10 +30,11 @@ const ACCEL = 1.5;
 
 // Sizing. v3: smaller stake again, at most two main positions at once.
 // v4: no pyramiding at all (stake == initial) — adds diluted the few winners in v3.
-// v5: stake 0.06 SOL with a stricter inflow bar, so each winner carries more weight.
-const INITIAL_SOL = 0.06;
-const ADD_SOL = 0.06;
-const STAKE_SOL = 0.06;
+// v5 tried stake 0.06 with a stricter bar and scored worse (-0.036 vs -0.029 SOL),
+// so v6 restores the v4 sizing that graded best on the dev window.
+const INITIAL_SOL = 0.05;
+const ADD_SOL = 0.05;
+const STAKE_SOL = 0.05;
 const MIN_BUY_SOL = 0.012;
 const BUY_SLIP_BPS = 500;
 const MAX_MAIN = 2;
@@ -45,7 +46,7 @@ const COOLDOWN = 1200;
 // creator sells or the tape goes quiet for 30 slots. v4: bank +18% and hold at most 90
 // slots so the rare winners cover the fee drag of the losers.
 const STOP_LOSS = 0.08;
-const TAKE_PROFIT = 0.22;
+const TAKE_PROFIT = 0.18;
 const TRAIL = 0.1;
 const TRAIL_ARM = 0.06;
 const MAX_HOLD = 90;
