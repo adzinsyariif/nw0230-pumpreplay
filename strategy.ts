@@ -11,40 +11,44 @@ const LAMPORTS = 1e9;
 const FEE_BPS = 125n;
 const BPS = 10_000n;
 
-// Entry window and filters. v2: much tighter — v1 traded 584 fills and fees ate 0.68 SOL.
-// Fee-aware means fewer, stronger trades: higher liquidity floor, stronger net inflow,
-// more distinct buyers, and a narrower price-up band so we never chase a blow-off top.
+// Entry window and filters. v2 tightened hard (v1: 584 fills, -1.01 SOL; v2: 195 fills,
+// -0.24 SOL). v3 goes further on the evidence: long holds bleed on this tape (the pilot
+// momentum bot holding 1500 slots lost 9.5 SOL), so v3 keeps only the strongest inflow
+// setups, demands acceleration, and exits fast. Fee-aware = fewer, stronger, shorter trades.
 const WINDOW = 40;
-const MIN_NET_SOL = 2;
+const MIN_NET_SOL = 2.5;
 const MIN_BUYS = 5;
-const MIN_BUYERS = 8;
-const MAX_BUYER_SHARE = 0.5;
-const MIN_UP = 0.08;
-const MAX_UP = 0.35;
-const NEAR_HIGH = 0.94;
-const MIN_RQ_SOL = 10;
-const MAX_RQ_SOL = 70;
+const MIN_BUYERS = 9;
+const MAX_BUYER_SHARE = 0.45;
+const MIN_UP = 0.1;
+const MAX_UP = 0.3;
+const NEAR_HIGH = 0.97;
+const MIN_RQ_SOL = 15;
+const MAX_RQ_SOL = 60;
 const MIN_AGE = 600;
+const ACCEL = 1.5;
 
-// Sizing. v2: smaller stake, one entry per mint, long cooldown, single add at most.
-const INITIAL_SOL = 0.06;
-const ADD_SOL = 0.06;
-const STAKE_SOL = 0.18;
+// Sizing. v3: smaller stake again, at most two main positions at once.
+const INITIAL_SOL = 0.05;
+const ADD_SOL = 0.05;
+const STAKE_SOL = 0.12;
 const MIN_BUY_SOL = 0.012;
-const BUY_SLIP_BPS = 600;
-const MAX_MAIN = 3;
-const MAX_EXPOSURE_SOL = 1.2;
+const BUY_SLIP_BPS = 500;
+const MAX_MAIN = 2;
+const MAX_EXPOSURE_SOL = 0.8;
 const MAX_ENTRIES_PER_MINT = 1;
-const COOLDOWN = 800;
+const COOLDOWN = 1200;
 
-// Exits. v2: quicker stop, earlier take-profit so winners bank before fees compound.
-const STOP_LOSS = 0.1;
-const TAKE_PROFIT = 0.2;
-const TRAIL = 0.14;
-const TRAIL_ARM = 0.08;
-const MAX_HOLD = 600;
+// Exits. v3: short leash — bank +15%, cut -8%, never hold past 120 slots, leave if the
+// creator sells or the tape goes quiet for 30 slots.
+const STOP_LOSS = 0.08;
+const TAKE_PROFIT = 0.15;
+const TRAIL = 0.1;
+const TRAIL_ARM = 0.06;
+const MAX_HOLD = 120;
+const STALE_SLOTS = 30;
 const FADE_WINDOW = 20;
-const FADE_NET_SOL = 0.3;
+const FADE_NET_SOL = 0.2;
 
 // Guardrail probes: the bar needs 20 coins with a 0.01 SOL round trip each. v2 paces them:
 // at most one probe per 600 slots and only until exactly 20 coins are covered, so probe
@@ -64,6 +68,9 @@ interface TradeRec {
 
 interface Tape {
   created: number | null;
+  creator: string | null;
+  devSold: boolean;
+  lastTradeSlot: number;
   trades: TradeRec[];
   entries: number;
   lastExit: number;
@@ -99,7 +106,7 @@ export function createStrategy() {
   const tapeOf = (mint: Pubkey): Tape => {
     let t = tapes.get(mint);
     if (t === undefined) {
-      t = { created: null, trades: [], entries: 0, lastExit: -1e12 };
+      t = { created: null, creator: null, devSold: false, lastTradeSlot: -1, trades: [], entries: 0, lastExit: -1e12 };
       tapes.set(mint, t);
     }
     return t;
@@ -154,7 +161,8 @@ export function createStrategy() {
     const up = last / startPrice - 1;
     if (up < MIN_UP || up > MAX_UP) return false;
     if (last < high * NEAR_HIGH) return false;
-    if (netNew <= 0 || netNew < netOld) return false;
+    if (netNew <= 0 || netNew < ACCEL * Math.max(0, netOld)) return false;
+    if (t.devSold) return false;
     let top = 0;
     for (const v of byUser.values()) if (v > top) top = v;
     if (buySol > 0 && top > MAX_BUYER_SHARE * buySol) return false;
@@ -173,12 +181,16 @@ export function createStrategy() {
       }
       for (const e of batch.events) {
         if (e.event === 'CreateEvent') {
-          tapeOf(e.mint).created = e.slot;
+          const t = tapeOf(e.mint);
+          t.created = e.slot;
+          t.creator = e.creator;
         } else if (e.event === 'TradeEvent') {
           const t = tapeOf(e.mint);
           const vt = Number(e.virtual_token_reserves);
           const price = vt === 0 ? 0 : Number(e.virtual_quote_reserves) / vt;
           t.trades.push({ slot: e.slot, buy: e.is_buy, sol: Number(e.sol_amount) / LAMPORTS, user: e.user, price });
+          t.lastTradeSlot = e.slot;
+          if (!e.is_buy && t.creator !== null && e.user === t.creator) t.devSold = true;
           traded.add(e.mint);
         }
       }
@@ -227,6 +239,8 @@ export function createStrategy() {
         if (!exit && cost > 0 && value < cost * (1 - STOP_LOSS)) exit = true;
         if (!exit && cost > 0 && h.peak >= cost * (1 + TRAIL_ARM) && value < h.peak * (1 - TRAIL)) exit = true;
         if (!exit && flowNet(t, now, FADE_WINDOW) < -FADE_NET_SOL) exit = true;
+        if (!exit && t.devSold) exit = true;
+        if (!exit && t.lastTradeSlot >= 0 && now - t.lastTradeSlot >= STALE_SLOTS) exit = true;
         if (!exit && now - h.opened > MAX_HOLD) exit = true;
         if (!exit) continue;
         h.exiting = true;
