@@ -29,9 +29,10 @@ const MIN_AGE = 600;
 const ACCEL = 1.5;
 
 // Sizing. v3: smaller stake again, at most two main positions at once.
+// v4: no pyramiding at all (stake == initial) — adds diluted the few winners in v3.
 const INITIAL_SOL = 0.05;
 const ADD_SOL = 0.05;
-const STAKE_SOL = 0.12;
+const STAKE_SOL = 0.05;
 const MIN_BUY_SOL = 0.012;
 const BUY_SLIP_BPS = 500;
 const MAX_MAIN = 2;
@@ -40,12 +41,13 @@ const MAX_ENTRIES_PER_MINT = 1;
 const COOLDOWN = 1200;
 
 // Exits. v3: short leash — bank +15%, cut -8%, never hold past 120 slots, leave if the
-// creator sells or the tape goes quiet for 30 slots.
+// creator sells or the tape goes quiet for 30 slots. v4: bank +18% and hold at most 90
+// slots so the rare winners cover the fee drag of the losers.
 const STOP_LOSS = 0.08;
-const TAKE_PROFIT = 0.15;
+const TAKE_PROFIT = 0.18;
 const TRAIL = 0.1;
 const TRAIL_ARM = 0.06;
-const MAX_HOLD = 120;
+const MAX_HOLD = 90;
 const STALE_SLOTS = 30;
 const FADE_WINDOW = 20;
 const FADE_NET_SOL = 0.2;
@@ -328,6 +330,11 @@ export function createStrategy() {
           const curve = state.curves.get(mint);
           if (curve === undefined || curve.complete) continue;
           if (Number(curve.real_quote_reserves) / LAMPORTS < PROBE_MIN_RQ_SOL) continue;
+          // v4: only probe into a tape whose last recorded trade was a buy, so the
+          // mandatory guardrail round trip starts with the flow, not against it.
+          const pt = tapes.get(mint);
+          if (pt === undefined || pt.trades.length === 0 || !pt.trades[pt.trades.length - 1]!.buy) continue;
+          if (pt.devSold) continue;
           const capSol = Number(state.maxBuyLamports(mint)) / LAMPORTS;
           if (capSol < PROBE_SOL) continue;
           if (free < PROBE_SOL + 2 * tx) break;
